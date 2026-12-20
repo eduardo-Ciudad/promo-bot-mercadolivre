@@ -1,219 +1,196 @@
-# 🤖 PromoBot — Monitoramento e Distribuição de Promoções
+<div align="center">
 
-![Java](https://img.shields.io/badge/Java-17-orange?style=flat-square&logo=openjdk)
-![Spring Boot](https://img.shields.io/badge/Spring_Boot-4.1-green?style=flat-square&logo=springboot)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-blue?style=flat-square&logo=postgresql)
-![RabbitMQ](https://img.shields.io/badge/RabbitMQ-orange?style=flat-square&logo=rabbitmq)
-![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
+# PromoBot
 
-Bot que monitora promoções no Mercado Livre, enriquece cada oferta com uma legenda gerada por IA (Gemini) e distribui automaticamente para um grupo do Telegram — rodando 24/7 em VPS própria, com scraping executado localmente para contornar bloqueio de IP de datacenter.
+**Monitoramento de promoções do Mercado Livre com legendas por IA e distribuição no Telegram**
 
-**Domínio:** [promobotciudad.duckdns.org](https://promobotciudad.duckdns.org)
+![Java](https://img.shields.io/badge/Java_17-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring_Boot_4.1-6DB33F?style=for-the-badge&logo=springboot&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL_16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
+![RabbitMQ](https://img.shields.io/badge/RabbitMQ-FF6600?style=for-the-badge&logo=rabbitmq&logoColor=white)
+![Gemini](https://img.shields.io/badge/Gemini-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)
+![Telegram](https://img.shields.io/badge/Telegram_Bot_API-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)
 
----
+![Status](https://img.shields.io/badge/status-encerrado-6B7280?style=flat-square)
 
-## 🧩 Como o projeto é dividido
+</div>
 
-O repositório é um monorepo com dois projetos Java **independentes**, sem multi-module Maven:
+<br>
+
+<table align="center">
+  <tr>
+    <td align="center"><strong>2</strong><br><sub>projetos independentes</sub></td>
+    <td align="center"><strong>Outbox</strong><br><sub>entrega sem duplicidade</sub></td>
+    <td align="center"><strong>53</strong><br><sub>testes automatizados</sub></td>
+    <td align="center"><strong>24/7</strong><br><sub>enquanto esteve no ar</sub></td>
+  </tr>
+</table>
+
+## Sobre
+
+Bot que monitorava promoções no Mercado Livre, enriquecia cada oferta com uma legenda gerada pelo Gemini e distribuía tudo automaticamente para um grupo do Telegram. O backend rodava 24/7 numa VPS própria, e o scraping rodava localmente para contornar o bloqueio de IP de datacenter.
+
+O projeto foi encerrado e retirado da VPS em outubro de 2026. O código continua aqui como referência das decisões de arquitetura, detalhadas em [`docs/PROMOBOT_ARCHITECTURE.md`](docs/PROMOBOT_ARCHITECTURE.md).
+
+## Como o projeto é dividido
+
+O repositório tem dois projetos Java independentes, sem multi module Maven:
 
 ```
 promo-bot-mercadolivre/
-├── backend/         # Spring Boot — roda na VPS
-└── scraper-local/   # Java puro (sem Spring) — roda na máquina do usuário
+├── backend/         Spring Boot, rodava na VPS
+└── scraper-local/   Java puro, sem Spring, roda na máquina do usuário
 ```
 
-### Por que separar o scraper do backend?
+**Por que separar o scraper do backend?** O Mercado Livre responde `403 Forbidden` via CloudFront para requisições vindas de IPs de datacenter (confirmado em testes diretos na VPS). O scraping só funciona de IP residencial, então o scraper virou um processo separado, que roda no PC e envia as promoções para a VPS por HTTP autenticado. Postgres e RabbitMQ nunca ficavam expostos à internet.
 
-O Mercado Livre retorna **403 Forbidden via CloudFront** para requisições feitas a partir de IPs de datacenter (confirmado em testes diretos na VPS) — scraping só funciona de IP residencial. A solução foi extrair o scraper para um processo independente, que roda no PC do usuário e envia as promoções encontradas para a VPS via HTTP autenticado. Postgres e RabbitMQ nunca ficam expostos à internet.
+## Pipeline
 
----
-
-## 🔄 Pipeline completo
-
-```
-scraper-local (PC do usuário, janela 07h-20h, a cada 30 min)
-    ↓ HTTPS + API key
-POST /api/promocoes/ingestao (backend na VPS)
-    ↓ deduplicação por idExterno
-RabbitMQ (fila.enriquecimento.promocao)
-    ↓
-Gemini (gera legenda única por oferta — fallback genérico se falhar/expirar)
-    ↓
-Outbox (mensagem_outbox — lease/timeout de 120s, backoff, max. tentativas)
-    ↓
-Telegram Bot API
-    ↓
-Grupo do Telegram
+```mermaid
+flowchart TD
+    S[scraper-local<br>PC, 07h às 20h, a cada 30 min] -->|HTTPS + API key| I[POST /api/promocoes/ingestao]
+    I -->|deduplicação por idExterno| Q[[RabbitMQ<br>fila.enriquecimento.promocao]]
+    Q --> G[Gemini<br>legenda única, com fallback]
+    G --> O[(Outbox<br>lease, backoff e limite de tentativas)]
+    O --> T[Telegram Bot API]
+    T --> GR[Grupo do Telegram]
 ```
 
-Todo o fluxo roda automaticamente via schedulers — sem intervenção manual — desde o scraping até a entrega da mensagem no grupo.
+Todo o fluxo roda por schedulers, sem intervenção manual, do scraping até a mensagem no grupo.
 
----
+## Funcionalidades
 
-## 🚀 Tecnologias
+| Área | O que faz |
+|---|---|
+| **Scraping** | Página de ofertas com paginação, filtro por desconto mínimo e deduplicação por `idExterno` |
+| **Ingestão** | Autenticada por API key (`X-Ingestao-Api-Key`), comparada em tempo constante com `MessageDigest.isEqual` |
+| **Enriquecimento** | Assíncrono via RabbitMQ e Gemini, com descrição genérica quando a IA falha ou expira |
+| **Entrega** | Padrão Outbox com lease, timeout de 120 s, backoff exponencial e limite de tentativas |
+| **Telegram** | Bot dedicado com webhook e deduplicação de updates já processados |
+| **Agendamento** | Janela de horário configurável (07h às 20h, America/Sao_Paulo) e modo `--once` para teste |
+| **Configuração** | Variável de ambiente, depois arquivo de properties, depois valor padrão, nos dois projetos |
 
-### Backend (VPS)
-- **Java 17** + **Spring Boot 4.1** — arquitetura hexagonal (`domain` / `application` / `adapter in-out`)
-- **PostgreSQL 16** + **Flyway**
-- **RabbitMQ** — fila de enriquecimento assíncrono das promoções
-- **Google Gemini** (`gemini-3.5-flash-lite`) — geração de legenda por IA
-- **Telegram Bot API** — canal de distribuição ativo
-- **Docker + Docker Compose** — 3 serviços (db, rabbitmq, app) com healthchecks e limites de memória
-- **Nginx + Certbot** — proxy reverso com SSL/HTTPS
+O canal original era o WhatsApp Cloud API, que ficou como suporte legado depois da troca para o Telegram.
 
-### Scraper local (máquina do usuário)
-- **Java 17 puro** — sem Spring Boot, decisão consciente de simplicidade
-- **Playwright (Java) 1.48.0** — automação de navegador
-- **`java.net.http.HttpClient`** nativo — envio das promoções à VPS
-- **`ScheduledExecutorService`** nativo — agendamento com reagendamento após cada ciclo (evita sobreposição e lida com virada de dia/horário de verão)
-- **Maven Shade Plugin** — empacotado como JAR executável único
-- Sem Spring, Lombok ou biblioteca de JSON — serializador JSON próprio para os 7 campos do contrato de ingestão
-- Logging via `java.util.logging`
+## Stack
 
----
+| Projeto | Tecnologias |
+|---|---|
+| Backend | Java 17, Spring Boot 4.1 em arquitetura hexagonal, PostgreSQL 16, Flyway, RabbitMQ, Gemini (`gemini-3.5-flash-lite`), Telegram Bot API |
+| Scraper local | Java 17 puro, Playwright 1.48, `HttpClient` e `ScheduledExecutorService` nativos, Maven Shade, `java.util.logging`, serializador JSON próprio para os 7 campos do contrato |
+| Infra | Docker Compose com 3 serviços (db, rabbitmq, app), healthchecks e limites de memória, Nginx e Certbot |
 
-## 📦 Funcionalidades
+<details>
+<summary><strong>Estrutura do backend</strong></summary>
 
-- Scraping do Mercado Livre (página de ofertas, com paginação) com filtro por desconto mínimo e deduplicação por `idExterno`
-- Ingestão autenticada por API key (`X-Ingestao-Api-Key`, comparação via `MessageDigest.isEqual`) na VPS
-- Enriquecimento assíncrono via RabbitMQ + Gemini, com fallback de descrição genérica em caso de falha/timeout
-- Padrão Outbox para envio de mensagens: lease com timeout, backoff exponencial e limite de tentativas — evita duplicidade e mensagens perdidas
-- Entrega no Telegram via bot dedicado, com suporte a webhook e deduplicação de updates processados (`telegram_update_processado`)
-- Suporte legado a WhatsApp Cloud API (canal original do projeto, hoje substituído pelo Telegram como canal ativo)
-- Scheduler do scraper local com janela de horário configurável (07h-20h, America/Sao_Paulo) e modo `--once` para execução manual/teste
-- Configuração híbrida em ambos os projetos: variável de ambiente → arquivo de properties → valor padrão
-
----
-
-## 🗂️ Estrutura do projeto
-
-### `backend/`
+<br>
 
 ```
 src/main/java/com/eduar/promobot
 ├── domain
-│   ├── model              # Promocao, DestinoDistribuicao, MensagemOutbox...
-│   ├── port/out            # Interfaces (portas de saída)
+│   ├── model          Promocao, DestinoDistribuicao, MensagemOutbox
+│   ├── port/out       Portas de saída
 │   └── exception
-├── application              # Casos de uso (ex: EnviarMensagensPendentesUseCase)
-├── config                    # Beans de configuração (RabbitMQ, Gemini, Telegram...)
+├── application        Casos de uso, como EnviarMensagensPendentesUseCase
+├── config             RabbitMQ, Gemini, Telegram
 └── adapter
     ├── in
-    │   ├── web                 # IngestaoPromocaoController, ScrapingController
-    │   ├── webhook               # TelegramWebhookController, WhatsAppWebhookController
-    │   ├── messaging              # Consumers do RabbitMQ
-    │   └── scheduler                # Schedulers (outbox, scraping)
+    │   ├── web        IngestaoPromocaoController, ScrapingController
+    │   ├── webhook    TelegramWebhookController, WhatsAppWebhookController
+    │   ├── messaging  Consumers do RabbitMQ
+    │   └── scheduler  Outbox e scraping
     └── out
-        ├── ia                       # Integração com Gemini
-        ├── mercadolivre               # Scraper embutido (uso original, pré scraper-local)
-        ├── messaging                   # Publisher RabbitMQ
-        ├── persistence                   # Repositórios JPA
-        └── telegram                       # Cliente da Telegram Bot API
+        ├── ia            Gemini
+        ├── mercadolivre  Scraper embutido, anterior ao scraper local
+        ├── messaging     Publisher do RabbitMQ
+        ├── persistence   Repositórios JPA
+        └── telegram      Cliente da Telegram Bot API
 ```
 
-### `scraper-local/`
+</details>
+
+<details>
+<summary><strong>Estrutura do scraper local</strong></summary>
+
+<br>
 
 ```
 src/main/java/com/eduar/promobot/scraperlocal
-├── config          # ScraperConfig (validação de todas as properties)
-├── model           # PromocaoEncontrada, CriteriosBusca (records)
-├── scraping        # MercadoLivreScraper, OfertaCard, OfertaExtractionScripts
-├── ingestao        # IngestaoClient, JsonSerializer, ResultadoIngestao
-├── scheduling      # ScrapingScheduler
-├── application     # ScrapingJob (orquestra scraping + envio)
-└── Main            # Composition root — monta as dependências manualmente
+├── config        ScraperConfig, com validação de todas as properties
+├── model         PromocaoEncontrada, CriteriosBusca
+├── scraping      MercadoLivreScraper, OfertaCard, OfertaExtractionScripts
+├── ingestao      IngestaoClient, JsonSerializer, ResultadoIngestao
+├── scheduling    ScrapingScheduler
+├── application   ScrapingJob, que orquestra scraping e envio
+└── Main          Composition root, com as dependências montadas à mão
 ```
 
----
+</details>
 
-## ⚙️ Como rodar
+## Como rodar
 
-### Backend (Docker, recomendado)
+**Backend**
 
 ```bash
 cd backend
-```
-
-Crie um `.env` com as variáveis necessárias (banco, RabbitMQ, Gemini, Telegram, API key de ingestão — veja `application.properties` para a lista completa):
-
-```bash
 docker compose up --build
 ```
 
-As migrações Flyway rodam automaticamente. A aplicação roda na porta configurada no `docker-compose.yml`.
+Crie antes um `.env` com banco, RabbitMQ, Gemini, Telegram e a API key de ingestão (a lista completa está no `application.properties`). As migrations do Flyway rodam sozinhas.
 
-### Scraper local
-
-**Pré-requisitos:** Java 17.
+**Scraper local** (Java 17)
 
 ```bash
 cd scraper-local
 cp config/scraper.properties.example config/scraper.properties
-# edite scraper.properties com a URL de ingestão da VPS
-# defina SCRAPER_INGESTAO_API_KEY como variável de ambiente (nunca em arquivo)
-
 ./mvnw package
-java -jar target/scraper-local-0.0.1-SNAPSHOT.jar --once   # execução única, para teste
-java -jar target/scraper-local-0.0.1-SNAPSHOT.jar           # modo scheduler contínuo
+java -jar target/scraper-local-0.0.1-SNAPSHOT.jar --once
+java -jar target/scraper-local-0.0.1-SNAPSHOT.jar
 ```
 
-> ⚠️ `scraping.headless=true` é necessário para rodar despercebido, mas pode disparar detecção anti-bot do Mercado Livre dependendo da configuração do navegador — validar localmente antes de rodar em produção.
+A URL de ingestão vai no `scraper.properties`, e a `SCRAPER_INGESTAO_API_KEY` só como variável de ambiente, nunca em arquivo. O primeiro comando roda uma vez, para teste, e o segundo deixa o scheduler ligado. Com `scraping.headless=true` o Mercado Livre pode detectar o navegador automatizado, então vale validar localmente antes.
 
-### Testes
+<details>
+<summary><strong>Endpoints do backend</strong></summary>
+
+<br>
+
+| Método | Rota | Descrição | Acesso |
+|---|---|---|---|
+| POST | `/api/promocoes/ingestao` | Recebe as promoções do scraper local | API key |
+| POST | `/admin/scraping/executar` | Dispara o scraper embutido | Admin |
+| POST | `/webhook/telegram` | Updates do Telegram | Telegram |
+| GET e POST | `/webhook/whatsapp` | Webhook legado do WhatsApp Cloud API | Meta |
+
+</details>
+
+## Testes
 
 ```bash
-# backend
 cd backend && ./mvnw test
-
-# scraper-local
 cd scraper-local && ./mvnw test
 ```
 
----
+| Projeto | Classes | O que cobre |
+|---|---|---|
+| Backend | `IngestaoPromocaoServiceTest`, `IngestaoPromocaoControllerTest` | Ingestão vinda do scraper local |
+| Backend | `EnviarMensagensPendentesUseCaseRateLimitTest`, `...UrlInvalidaTest` | Rate limit e URL inválida no envio |
+| Backend | `MensagemOutboxConcurrencyTest`, `MensagemOutboxRepositoryAdapterLeaseTest` | Concorrência e lease do Outbox |
+| Backend | `TelegramBotAdapterTest`, `TelegramUpdateProcessorTest`, `TelegramWebhookControllerTest` | Integração e webhook do Telegram |
+| Scraper | `ScrapingJobTest`, `ScrapingSchedulerTest` | Consolidação dos resultados, falha isolada e janela de horário |
+| Scraper | `MercadoLivreScraperTest`, `OfertaExtractionScriptsTest`, `IngestaoClientTest` | Extração das ofertas e envio autenticado |
 
-## 📡 Endpoints principais (backend)
+## O que ficou em aberto
 
-| Método | Rota | Descrição | Acesso |
-|--------|------|-----------|--------|
-| POST | `/api/promocoes/ingestao` | Recebe promoções enviadas pelo scraper local | API key (header `X-Ingestao-Api-Key`) |
-| POST | `/admin/scraping/executar` | Dispara o scraper embutido no backend manualmente | Admin |
-| POST | `/webhook/telegram` | Webhook de updates do Telegram | Telegram |
-| GET / POST | `/webhook/whatsapp` | Webhook legado do WhatsApp Cloud API | Meta |
+* Preço De/Por na mensagem do Telegram, que hoje leva título, descrição e link
+* Remover a menção residual ao WhatsApp no prompt da legenda
+* Throttling por `chat_id` no scheduler do Outbox
+* Rodar o scraper em `headless=true` sem disparar a detecção anti bot
 
----
+<br>
 
-## 🧪 Testes
+<div align="center">
 
-### Backend
+Feito por **Eduardo** · [LinkedIn](https://www.linkedin.com/in/eduardociudadf) · [GitHub](https://github.com/eduardo-Ciudad) · [Portfólio](https://eduardo.ciudadlab.com.br)
 
-| Classe de teste | Cobertura |
-|----------------|-----------|
-| `IngestaoPromocaoServiceTest` / `IngestaoPromocaoControllerTest` | Ingestão de promoções vindas do scraper local |
-| `EnviarMensagensPendentesUseCaseRateLimitTest` | Rate limiting no envio de mensagens pendentes |
-| `EnviarMensagensPendentesUseCaseUrlInvalidaTest` | Tratamento de URL inválida |
-| `MensagemOutboxConcurrencyTest` / `MensagemOutboxRepositoryAdapterLeaseTest` | Concorrência e lease do padrão Outbox |
-| `TelegramBotAdapterTest` / `TelegramUpdateProcessorTest` / `TelegramWebhookControllerTest` | Integração e webhook do Telegram |
-
-### Scraper local
-
-| Classe de teste | Cobertura |
-|----------------|-----------|
-| `ScrapingJobTest` | Consolidação de resultados, continuidade após falha isolada de envio |
-| `ScrapingSchedulerTest` | Agendamento e janela de horário |
-| `MercadoLivreScraperTest` / `OfertaExtractionScriptsTest` | Extração de ofertas da página do Mercado Livre |
-| `IngestaoClientTest` | Envio HTTP autenticado à VPS |
-
----
-
-## 🔜 Próximos passos
-
-- [ ] Incluir preço (De/Por) na mensagem enviada ao Telegram, hoje só título + descrição + link
-- [ ] Remover menção residual ao WhatsApp no prompt de geração de legenda (Gemini)
-- [ ] Throttling por `chat_id` no scheduler do outbox (pausado, ainda não implementado)
-- [ ] Resolver detecção anti-bot em modo `headless=true` no scraper local sem depender de janela visível
-
----
-
-## 👨‍💻 Autor
-
-Desenvolvido por [Eduardo](https://github.com/eduardo-Ciudad)
+</div>
